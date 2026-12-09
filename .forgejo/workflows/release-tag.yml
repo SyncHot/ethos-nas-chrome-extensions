@@ -17,6 +17,11 @@ jobs:
     container:
       image: docker.io/library/python:3.12-bookworm
     steps:
+      - name: Node.js for actions/checkout
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends nodejs
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
