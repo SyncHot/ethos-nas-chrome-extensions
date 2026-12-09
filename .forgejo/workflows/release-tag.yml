@@ -1,0 +1,47 @@
+# Forgejo Actions tag release for the EthOS NAS Downloader extension.
+#
+# Verifies the tag against manifest.json, runs the tests, then pushes the tag
+# to GitHub — the existing GitHub release.yml publishes the two ZIP assets
+# (versioned + stable name) from there.
+name: release-tag
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: docker
+    timeout-minutes: 15
+    container:
+      image: docker.io/library/python:3.12-bookworm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Static extension guard
+        run: python3 tests/test_extension.py
+
+      - name: Build the distributable zip
+        run: python3 package.py
+
+      - name: Verify the tag matches the manifest version
+        run: |
+          VERSION="$(python3 -c 'import json;print(json.load(open("manifest.json"))["version"])')"
+          test "v$VERSION" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} does not match manifest version $VERSION"; exit 1; }
+
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates
+
+      - name: Push the tag to GitHub
+        env:
+          GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+        run: |
+          test -n "${GH_PUBLISH_TOKEN}" || { echo "GH_PUBLISH_TOKEN secret is not configured"; exit 1; }
+          git push \
+            "https://x-access-token:${GH_PUBLISH_TOKEN}@github.com/SyncHot/ethos-nas-chrome-extensions.git" \
+            "refs/tags/${GITHUB_REF_NAME}"

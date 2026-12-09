@@ -1,0 +1,61 @@
+# Forgejo Actions tests for the EthOS NAS Downloader extension (NAS runner).
+#
+# Runs the static guard and builds the distributable zip, then mirrors main to
+# GitHub only after the tests pass. Release tags are handled by
+# release-tag.yml (GitHub's own release.yml publishes the zip once the tag
+# arrives there).
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: docker
+    timeout-minutes: 15
+    container:
+      image: docker.io/library/python:3.12-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Static extension guard
+        run: python3 tests/test_extension.py
+
+      - name: Build the distributable zip
+        run: python3 package.py
+
+  publish:
+    needs: [test]
+    if: github.event_name == 'push' && github.ref_name == 'main'
+    runs-on: docker
+    timeout-minutes: 10
+    container:
+      image: docker.io/library/debian:bookworm
+    concurrency:
+      group: publish-ethos-nas-chrome-extensions
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates
+
+      - name: Push the tested commit to GitHub (fast-forward only)
+        env:
+          GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+        run: |
+          test -n "${GH_PUBLISH_TOKEN}" || { echo "GH_PUBLISH_TOKEN secret is not configured"; exit 1; }
+          git push \
+            "https://x-access-token:${GH_PUBLISH_TOKEN}@github.com/SyncHot/ethos-nas-chrome-extensions.git" \
+            "HEAD:refs/heads/main"
