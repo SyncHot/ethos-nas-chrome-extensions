@@ -144,6 +144,43 @@ function fillForm() {
   renderCategories();
   renderKeyHint();
   renderConfigHint();
+  renderDisabledSites();
+}
+
+function renderDisabledSites() {
+  const list = $("disabled-sites");
+  list.textContent = "";
+  const sites = Array.isArray(settings.disabledSites) ? settings.disabledSites : [];
+  if (!sites.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.textContent = "None — every site is captured.";
+    list.append(empty);
+    return;
+  }
+  for (const entry of sites) {
+    const site = String(entry || "").trim();
+    if (!site) continue;
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = site;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove-site";
+    remove.title = `Capture ${site} again`;
+    remove.setAttribute("aria-label", `Remove ${site}`);
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      void (async () => {
+        const rest = (Array.isArray(settings.disabledSites) ? settings.disabledSites : [])
+          .filter((value) => String(value || "").trim().toLowerCase() !== site.toLowerCase());
+        await persist({ disabledSites: rest });
+        renderDisabledSites();
+      })();
+    });
+    item.append(name, remove);
+    list.append(item);
+  }
 }
 
 function currentNasUrl() {

@@ -20,6 +20,9 @@ export const DEFAULT_SETTINGS = {
   interceptMagnet: true,
   interceptFileLinks: false,
   clipboardAuto: true, // prefill the popup from a link copied to the clipboard
+  // Hostnames where capture is switched off (popup toggle / options list).
+  // Matches the host and all its subdomains; empty = capture everywhere.
+  disabledSites: [],
   extensions: [
     "torrent", "rar", "zip", "7z", "tar", "gz", "iso", "img", "mkv", "mp4",
     "avi", "mov", "flac", "mp3", "pdf", "epub", "exe", "msi", "dmg", "apk",
@@ -119,6 +122,33 @@ export function fileNameFromUrl(url) {
   } catch {
     return "";
   }
+}
+
+/** Normalise one `disabledSites` entry to a bare lowercase hostname. */
+function normalizeSiteEntry(entry) {
+  let site = String(entry || "").trim().toLowerCase().replace(/^\.+/, "");
+  if (!site) return "";
+  try {
+    site = new URL(site.includes("://") ? site : "http://" + site).hostname;
+  } catch {
+    // Not parseable — keep the typed value so an exact match can still work.
+  }
+  return site.replace(/^www\./, "");
+}
+
+/**
+ * True when the URL's host (or a parent domain of it) is on the per-site
+ * exception list — browser downloads, magnets and file links from such pages
+ * must be left to the browser instead of being sent to the NAS.
+ */
+export function isSiteDisabled(url, settings = DEFAULT_SETTINGS) {
+  const host = hostOf(url);
+  if (!host) return false;
+  const sites = Array.isArray(settings?.disabledSites) ? settings.disabledSites : [];
+  return sites.some((entry) => {
+    const site = normalizeSiteEntry(entry);
+    return Boolean(site) && (host === site || host.endsWith("." + site));
+  });
 }
 
 export function isHosterUrl(url) {

@@ -83,6 +83,15 @@ browser download happens with no popup open, so it uses the stored choice. `.tor
 uploads carry the category too. An explicit folder always wins over a category, exactly
 like in the Download Manager.
 
+### Sites left to the browser
+
+Some sites download fine through the browser (working direct downloads, or pages where
+the browser is simply faster). Open the popup on such a site and tick **Leave this site
+to the browser** — captured downloads, magnet clicks and file-link clicks from that host
+(and its subdomains) are then never sent to the NAS. The list lives in the extension
+settings; **Options → Capture → Sites left to the browser** shows it and removes entries.
+Manual sends (right-click, popup) always work, even on an excluded site.
+
 The API key is sent as `Authorization: Bearer …`; it is the same per-user key the Android
 apps use, and it is never put in a URL.
 

@@ -10,7 +10,9 @@ Run: python3 tests/test_extension.py
 """
 import json
 import re
+import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -127,8 +129,9 @@ def main() -> int:
     if shared.is_file():
         text = shared.read_text(encoding="utf-8")
         for symbol in ("DEFAULT_SETTINGS", "classifyLink", "normalizeNasUrl", "HOSTER_DOMAINS",
-                       "normCategoryList", "categoryLabel"):
+                       "normCategoryList", "categoryLabel", "isSiteDisabled"):
             check(f"shared.js exports {symbol}", f"export" in text and symbol in text)
+        check("DEFAULT_SETTINGS has disabledSites", "disabledSites: []" in text)
 
     # The README is the install guide — keep it.
     check("README.md exists", (EXT / "README.md").is_file())
@@ -150,6 +153,57 @@ def main() -> int:
           'persistDestination({ category: $("category").value })' in popup_text)
     check("popup persists the folder default",
           'persistDestination({ folder: $("folder").value.trim() })' in popup_text)
+
+    # ── Per-site capture exceptions ──────────────────────────────────────
+    # Browser downloads are gated in shouldIntercept(); magnet/file-link click
+    # interception lives in the content script and mirrors the host match.
+    check("background gates capture on isSiteDisabled",
+          "isSiteDisabled(url, settings)" in background_text)
+    content_text = (EXT / "src" / "content.js").read_text(encoding="utf-8")
+    check("content script honours disabledSites", "siteDisabled()" in content_text
+          and "disabledSites" in content_text)
+    popup_html = (EXT / "src" / "popup.html").read_text(encoding="utf-8")
+    check("popup has the per-site toggle",
+          'id="site-disable"' in popup_html and 'id="site-toggle"' in popup_html)
+    check("popup wires the toggle to storage",
+          'current.disabledSites = [...sites]' in popup_text)
+    options_html = (EXT / "src" / "options.html").read_text(encoding="utf-8")
+    check("options lists disabled sites", 'id="disabled-sites"' in options_html)
+    options_text = (EXT / "src" / "options.js").read_text(encoding="utf-8")
+    check("options can remove a disabled site",
+          "persist({ disabledSites: rest })" in options_text)
+
+    # Behavioural coverage of the helper — run it through Node when available
+    # (CI installs nodejs); the static checks above still apply without it.
+    if shutil.which("node"):
+        probe = (
+            "import { DEFAULT_SETTINGS, isSiteDisabled } from "
+            + json.dumps(shared.as_uri())
+            + ";\n"
+            "const s = { ...DEFAULT_SETTINGS, disabledSites: ['example.com', 'www.down.pl'] };\n"
+            "const cases = [\n"
+            "  ['https://example.com/a/b', true],\n"
+            "  ['https://sub.example.com/x', true],\n"
+            "  ['https://notexample.com/', false],\n"
+            "  ['https://other.org/f.mp4', false],\n"
+            "  ['https://down.pl/', true],\n"
+            "  ['https://x.down.pl/', true],\n"
+            "  ['magnet:?xt=urn:btih:x', false],\n"
+            "  ['https://example.com/', false, DEFAULT_SETTINGS],\n"
+            "];\n"
+            "let bad = 0;\n"
+            "for (const [url, want, cfg] of cases) {\n"
+            "  const got = isSiteDisabled(url, cfg || s);\n"
+            "  if (got !== want) { bad++; console.error(url, 'want', want, 'got', got); }\n"
+            "}\n"
+            "process.exit(bad ? 1 : 0);\n"
+        )
+        result = subprocess.run(["node", "--input-type=module", "-e", probe],
+                                capture_output=True, text=True, timeout=60)
+        check("isSiteDisabled matches hosts and subdomains",
+              result.returncode == 0, (result.stderr or "").strip()[:200])
+    else:
+        print("  [SKIP] isSiteDisabled behaviour probe — node not available")
 
     # ── No secrets committed ───────────────────────────────────────────────
     leaked_files = []

@@ -170,6 +170,42 @@ button.danger:hover { border-color: var(--err); }
 .radio { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
 .radio input { accent-color: var(--accent); }
 
+.site-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.site-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 6px 3px 12px;
+  font-size: 12.5px;
+}
+.site-list li.empty {
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted);
+  padding: 3px 12px;
+}
+.site-list .remove-site {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+.site-list .remove-site:hover { color: var(--err); background: var(--panel); }
+
 .actions {
   display: flex;
   align-items: center;

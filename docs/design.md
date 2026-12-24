@@ -126,6 +126,9 @@ All requests carry `Authorization: Bearer <apiKey>` and are made from the servic
 - [x] Category is a send default (1.0.3): a pick in the popup is saved immediately, so
       right-click sends and captured downloads use it; `.torrent` uploads forward it as
       `?category=` instead of dropping it
+- [x] Per-site capture exceptions (1.1.0): popup toggle + options list; `disabledSites`
+      in the settings gates `shouldIntercept` and the content-script click interception
+      by hostname (subdomains included); manual sends are unaffected
 - [x] Options: URL, password sign-in → API key, key paste/forget, defaults, capture toggles
 - [x] Content script: anchor collection + magnet/file-link click interception
 - [x] Static guard test (`tests/test_extension.py`, CI)

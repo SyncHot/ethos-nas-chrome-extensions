@@ -9,6 +9,7 @@ import {
   classifyLink,
   fileNameFromUrl,
   isNasUrl,
+  isSiteDisabled,
   normCategoryList,
   normalizeNasUrl,
 } from "./lib/shared.js";
@@ -191,6 +192,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 function shouldIntercept(url) {
   if (!settings.interceptDownloads) return false;
   if (!/^https?:\/\//i.test(url)) return false;
+  if (isSiteDisabled(url, settings)) return false; // per-site exception — leave it to the browser
   if (!settings.apiKey || !settings.nasUrl) return false;
   if (isNasUrl(url, settings.nasUrl)) return false; // files served by the NAS itself
   if (settings.interceptMode === "all") return true;

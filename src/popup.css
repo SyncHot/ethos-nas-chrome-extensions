@@ -125,6 +125,14 @@ body {
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
 
+.site-row {
+  padding: 7px 12px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+}
+.site-row .check { cursor: pointer; }
+.site-row strong { color: var(--text); font-weight: 600; }
+
 .badge {
   display: inline-block;
   min-width: 16px;

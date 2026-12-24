@@ -47,7 +47,7 @@
 
   // ── Click interception ─────────────────────────────────────────────────────
   // Settings live in chrome.storage; keep a local copy in sync.
-  const defaults = { interceptMagnet: true, interceptFileLinks: false };
+  const defaults = { interceptMagnet: true, interceptFileLinks: false, disabledSites: [] };
   let settings = { ...defaults };
 
   try {
@@ -74,6 +74,25 @@
     }
   }
 
+  // Per-site exception list (shared.js `isSiteDisabled` — this classic script
+  // cannot import it, so the host match is mirrored here). When the page's
+  // host is disabled, magnets and file links are left to the browser.
+  function siteDisabled() {
+    const host = location.hostname.replace(/^www\./i, "").toLowerCase();
+    if (!host) return false;
+    const sites = Array.isArray(settings.disabledSites) ? settings.disabledSites : [];
+    return sites.some((entry) => {
+      let site = String(entry || "").trim().toLowerCase().replace(/^\.+/, "");
+      try {
+        site = new URL(site.includes("://") ? site : "http://" + site).hostname;
+      } catch {
+        // keep the typed value
+      }
+      site = site.replace(/^www\./, "");
+      return Boolean(site) && (host === site || host.endsWith("." + site));
+    });
+  }
+
   document.addEventListener(
     "click",
     (event) => {
@@ -88,6 +107,8 @@
       } catch {
         return;
       }
+
+      if (siteDisabled()) return; // capture switched off for this site
 
       const isMagnet = /^magnet:\?/i.test(href);
       const isFile = settings.interceptFileLinks

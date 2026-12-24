@@ -4,6 +4,7 @@ import {
   classifyLink,
   fileNameFromUrl,
   hostOf,
+  isSiteDisabled,
   kindLabel,
   normCategoryList,
 } from "./lib/shared.js";
@@ -40,6 +41,39 @@ async function loadSettings() {
 function configured() {
   return Boolean(settings.nasUrl && settings.apiKey);
 }
+
+// ── Per-site capture toggle ──────────────────────────────────────────────────
+
+function renderSiteToggle() {
+  const host = activeTab ? hostOf(activeTab.url || "") : "";
+  const row = $("site-toggle");
+  if (!host) {
+    show(row, false);
+    return;
+  }
+  show(row, true);
+  $("site-host").textContent = host;
+  $("site-disable").checked = isSiteDisabled(activeTab.url, settings);
+}
+
+$("site-disable").addEventListener("change", (event) => {
+  void (async () => {
+    const host = activeTab ? hostOf(activeTab.url || "") : "";
+    if (!host) return;
+    const stored = await chrome.storage.local.get("settings");
+    const current = { ...DEFAULT_SETTINGS, ...(stored.settings || {}) };
+    const sites = new Set(
+      (Array.isArray(current.disabledSites) ? current.disabledSites : [])
+        .map((entry) => String(entry || "").trim().toLowerCase())
+        .filter(Boolean),
+    );
+    if (event.target.checked) sites.add(host);
+    else sites.delete(host);
+    current.disabledSites = [...sites];
+    await chrome.storage.local.set({ settings: current });
+    settings = current;
+  })();
+});
 
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
@@ -574,6 +608,7 @@ async function boot() {
   $("folder").value = settings.folder || "";
 
   [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  renderSiteToggle();
   const tabUrl = activeTab?.url || "";
   if (tabUrl) {
     const kind = classifyLink(tabUrl, settings);

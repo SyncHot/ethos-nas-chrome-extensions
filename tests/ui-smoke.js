@@ -250,6 +250,25 @@ async function run(base) {
     const bulk = await page.evaluate(() => window.__sent.filter((m) => m.type === "send").at(-1));
     check("popup: bulk send includes host + magnet",
       bulk.urls.length === 2 && bulk.urls.some((url) => url.startsWith("magnet:")), JSON.stringify(bulk));
+
+    // Per-site capture toggle: shown for the active tab's host, persisted to
+    // chrome.storage.local and re-read on the next popup open.
+    check("popup: per-site toggle visible for the active host",
+      !(await page.$eval("#site-toggle", (el) => el.classList.contains("hidden")))
+      && (await page.$eval("#site-host", (el) => el.textContent)) === "downturk.net");
+    await page.click("#site-disable");
+    await page.waitForFunction(() => window.__store.settings.disabledSites?.includes("downturk.net"));
+    check("popup: ticking the toggle adds the site to disabledSites", true);
+    await page.click("#site-disable");
+    await page.waitForFunction(() => !(window.__store.settings.disabledSites || []).includes("downturk.net"));
+    check("popup: unticking the toggle removes the site", true);
+    const remembered = await browser.newPage();
+    await remembered.evaluateOnNewDocument(() => { window.__settingsOverride = { disabledSites: ["downturk.net"] }; });
+    await remembered.goto(`${base}/src/popup.html`, { waitUntil: "networkidle0" });
+    await remembered.waitForFunction(() => document.querySelector("#status")?.textContent === "online");
+    check("popup: toggle state survives a reload",
+      await remembered.$eval("#site-disable", (el) => el.checked));
+
     check("popup: still no page errors", errors.length === 0, errors.join("; "));
 
     // A default category removed in the Download Manager must not survive.
@@ -317,6 +336,25 @@ async function run(base) {
     check("options: save persists capture flag", saved.interceptDownloads === true);
     check("options: save keeps the key", saved.apiKey === "ethos_test_key");
     check("options: save keeps category", saved.category === "movies");
+
+    // ── Options: per-site exception list ────────────────────────────────
+    const sites = await browser.newPage();
+    const siteErrors = [];
+    sites.on("pageerror", (error) => siteErrors.push(error.message));
+    await sites.evaluateOnNewDocument(() => {
+      window.__settingsOverride = { disabledSites: ["downturk.net", "example.com"] };
+    });
+    await sites.goto(`${base}/src/options.html`, { waitUntil: "networkidle0" });
+    await sites.waitForFunction(() => document.querySelectorAll("#disabled-sites li").length === 2);
+    const listed = await sites.$$eval("#disabled-sites li span", (nodes) => nodes.map((node) => node.textContent));
+    check("options: disabled sites listed",
+      listed.includes("downturk.net") && listed.includes("example.com"), JSON.stringify(listed));
+    await sites.click('#disabled-sites li .remove-site');
+    await sites.waitForFunction(() =>
+      (window.__store.settings.disabledSites || []).length === 1
+      && window.__store.settings.disabledSites[0] === "example.com");
+    check("options: removing an entry re-enables capture for that site", true);
+    check("options: no page errors on the sites list", siteErrors.length === 0, siteErrors.join("; "));
   } finally {
     await browser.close();
   }
