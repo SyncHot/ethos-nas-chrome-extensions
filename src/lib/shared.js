@@ -151,6 +151,30 @@ export function isSiteDisabled(url, settings = DEFAULT_SETTINGS) {
   });
 }
 
+/**
+ * Decide whether a browser download should be captured and sent to the NAS.
+ *
+ * The per-site exception applies to every URL we know about for this
+ * download: the resolved (post-redirect) `url`, the pre-redirect request
+ * (`context.initiatingUrl`) and the page that started it
+ * (`context.pageUrl`, best effort). A file served through a redirect or CDN
+ * from a disabled site must stay with the browser even when its final URL
+ * sits on another host.
+ */
+export function shouldIntercept(url, settings = DEFAULT_SETTINGS, context = {}) {
+  if (!settings.interceptDownloads) return false;
+  if (!/^https?:\/\//i.test(url)) return false;
+  const candidates = [url, context.initiatingUrl, context.pageUrl];
+  if (candidates.some((candidate) => candidate && isSiteDisabled(candidate, settings))) {
+    return false; // per-site exception — leave it to the browser
+  }
+  if (!settings.apiKey || !settings.nasUrl) return false;
+  if (isNasUrl(url, settings.nasUrl)) return false; // files served by the NAS itself
+  if (settings.interceptMode === "all") return true;
+  const kind = classifyLink(url, settings);
+  return kind === "torrent" || kind === "filehost" || kind === "file";
+}
+
 export function isHosterUrl(url) {
   const host = hostOf(url);
   if (!host) return false;

@@ -129,7 +129,7 @@ def main() -> int:
     if shared.is_file():
         text = shared.read_text(encoding="utf-8")
         for symbol in ("DEFAULT_SETTINGS", "classifyLink", "normalizeNasUrl", "HOSTER_DOMAINS",
-                       "normCategoryList", "categoryLabel", "isSiteDisabled"):
+                       "normCategoryList", "categoryLabel", "isSiteDisabled", "shouldIntercept"):
             check(f"shared.js exports {symbol}", f"export" in text and symbol in text)
         check("DEFAULT_SETTINGS has disabledSites", "disabledSites: []" in text)
 
@@ -155,10 +155,18 @@ def main() -> int:
           'persistDestination({ folder: $("folder").value.trim() })' in popup_text)
 
     # ── Per-site capture exceptions ──────────────────────────────────────
-    # Browser downloads are gated in shouldIntercept(); magnet/file-link click
-    # interception lives in the content script and mirrors the host match.
-    check("background gates capture on isSiteDisabled",
-          "isSiteDisabled(url, settings)" in background_text)
+    # Browser downloads are gated in shouldIntercept() (shared.js): the
+    # per-site exception applies to the resolved URL, the pre-redirect request
+    # and the initiating page, so a redirect/CDN from a disabled site stays
+    # with the browser. Magnet/file-link click interception lives in the
+    # content script and mirrors the host match.
+    check("background gates capture through shouldIntercept",
+          "shouldIntercept(url, settings," in background_text)
+    check("download gate passes the initiating page context",
+          "initiatingUrl: item.url" in background_text and "lastFocusedWindow" in background_text)
+    shared_text = shared.read_text(encoding="utf-8") if shared.is_file() else ""
+    check("shared shouldIntercept honours the per-site exception",
+          "isSiteDisabled(candidate, settings)" in shared_text)
     content_text = (EXT / "src" / "content.js").read_text(encoding="utf-8")
     check("content script honours disabledSites", "siteDisabled()" in content_text
           and "disabledSites" in content_text)
@@ -177,7 +185,7 @@ def main() -> int:
     # (CI installs nodejs); the static checks above still apply without it.
     if shutil.which("node"):
         probe = (
-            "import { DEFAULT_SETTINGS, isSiteDisabled } from "
+            "import { DEFAULT_SETTINGS, isSiteDisabled, shouldIntercept } from "
             + json.dumps(shared.as_uri())
             + ";\n"
             "const s = { ...DEFAULT_SETTINGS, disabledSites: ['example.com', 'www.down.pl'] };\n"
@@ -194,16 +202,36 @@ def main() -> int:
             "let bad = 0;\n"
             "for (const [url, want, cfg] of cases) {\n"
             "  const got = isSiteDisabled(url, cfg || s);\n"
-            "  if (got !== want) { bad++; console.error(url, 'want', want, 'got', got); }\n"
+            "  if (got !== want) { bad++; console.error('isSiteDisabled', url, 'want', want, 'got', got); }\n"
+            "}\n"
+            # shouldIntercept: the per-site exception must cover the resolved
+            # URL, the pre-redirect request and the initiating page (issue #2:
+            # a redirect/CDN from a disabled site still reached the NAS).
+            "const cap = { ...DEFAULT_SETTINGS, nasUrl: 'http://nas.local:9000', apiKey: 'k',\n"
+            "  interceptDownloads: true, interceptMode: 'files',\n"
+            "  disabledSites: ['example.com'] };\n"
+            "const interceptCases = [\n"
+            "  ['https://other.org/f.zip', {}, true],\n"
+            "  ['https://example.com/f.zip', {}, false],\n"
+            "  ['https://cdn.example.net/f.zip', { initiatingUrl: 'https://example.com/redir' }, false],\n"
+            "  ['https://cdn.example.net/f.zip', { pageUrl: 'https://example.com/page' }, false],\n"
+            "  ['https://sub.cdn.example.net/f.zip', { pageUrl: 'https://x.example.com/' }, false],\n"
+            "  ['https://other.org/f.zip', { pageUrl: 'https://ok.org/' }, true],\n"
+            "  ['http://nas.local:9000/files/f.zip', {}, false],\n"
+            "  ['magnet:?xt=urn:btih:x', {}, false],\n"
+            "];\n"
+            "for (const [url, ctx, want] of interceptCases) {\n"
+            "  const got = shouldIntercept(url, cap, ctx);\n"
+            "  if (got !== want) { bad++; console.error('shouldIntercept', url, JSON.stringify(ctx), 'want', want, 'got', got); }\n"
             "}\n"
             "process.exit(bad ? 1 : 0);\n"
         )
         result = subprocess.run(["node", "--input-type=module", "-e", probe],
                                 capture_output=True, text=True, timeout=60)
-        check("isSiteDisabled matches hosts and subdomains",
+        check("isSiteDisabled + shouldIntercept behaviour probes pass",
               result.returncode == 0, (result.stderr or "").strip()[:200])
     else:
-        print("  [SKIP] isSiteDisabled behaviour probe — node not available")
+        print("  [SKIP] isSiteDisabled/shouldIntercept behaviour probe — node not available")
 
     # ── No secrets committed ───────────────────────────────────────────────
     leaked_files = []

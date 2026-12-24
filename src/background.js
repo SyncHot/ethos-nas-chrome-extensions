@@ -8,10 +8,9 @@ import {
   DEFAULT_SETTINGS,
   classifyLink,
   fileNameFromUrl,
-  isNasUrl,
-  isSiteDisabled,
   normCategoryList,
   normalizeNasUrl,
+  shouldIntercept,
 } from "./lib/shared.js";
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -149,8 +148,8 @@ async function collectLinks(tab) {
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const url = item.finalUrl || item.url || "";
 
-  const decide = () => {
-    if (!shouldIntercept(url)) {
+  const decide = (pageUrl) => {
+    if (!shouldIntercept(url, settings, { initiatingUrl: item.url, pageUrl })) {
       try {
         suggest();
       } catch {
@@ -177,28 +176,31 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       .catch((error) => notify("EthOS NAS failed", error?.message || String(error)));
   };
 
-  if (settingsLoaded) {
-    decide();
-    return;
-  }
+  const run = async () => {
+    // A fresh service worker starts with DEFAULT_SETTINGS (capture off). Wait
+    // for the stored settings, otherwise the download that woke the worker
+    // would slip through.
+    await settingsReady;
 
-  // A fresh service worker starts with DEFAULT_SETTINGS (capture off). Wait
-  // for the stored settings, otherwise the download that woke the worker would
-  // slip through.
-  settingsReady.then(decide, decide);
+    // The per-site exception is about the page the download came from: a file
+    // served through a redirect or CDN from a disabled site must stay with the
+    // browser even when its final URL sits on another host. The active tab is
+    // the best available proxy for the initiating page; when it cannot be
+    // resolved the URL-only checks still apply.
+    let pageUrl = "";
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      pageUrl = tab?.url || "";
+    } catch {
+      // Best effort — fall back to URL-only checks.
+    }
+
+    decide(pageUrl);
+  };
+
+  void run();
   return true; // async listener: Chrome waits for suggest()
 });
-
-function shouldIntercept(url) {
-  if (!settings.interceptDownloads) return false;
-  if (!/^https?:\/\//i.test(url)) return false;
-  if (isSiteDisabled(url, settings)) return false; // per-site exception — leave it to the browser
-  if (!settings.apiKey || !settings.nasUrl) return false;
-  if (isNasUrl(url, settings.nasUrl)) return false; // files served by the NAS itself
-  if (settings.interceptMode === "all") return true;
-  const kind = classifyLink(url, settings);
-  return kind === "torrent" || kind === "filehost" || kind === "file";
-}
 
 // ── Sending ──────────────────────────────────────────────────────────────────
 
