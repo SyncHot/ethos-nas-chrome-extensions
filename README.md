@@ -113,8 +113,8 @@ file-host page produces after its countdown.
 
 | Endpoint | Use |
 |---|---|
-| `POST /api/downloads/tasks` | everything except `.torrent` URLs |
-| `POST /api/downloads/tasks/torrent?folder=` | `.torrent` URLs — the extension fetches the file, the NAS parses it into a magnet |
+| `POST /api/downloads/tasks` | everything that is not a torrent |
+| `POST /api/downloads/tasks/torrent?folder=` | `.torrent` URLs **and** links whose response turns out to be a torrent (e.g. pornolab `dl.php?t=N`) — the extension fetches the file **with the browser's cookies**, the NAS parses it into a magnet |
 | `GET /api/downloads/config` | categories, download dir, debrid provider |
 | `GET /api/downloads/summary` | connection test |
 | `POST /api/auth/login`, `GET /api/auth/api-key` | sign-in → API key exchange |
@@ -131,9 +131,14 @@ extension worker is not subject to CORS, so no `ETHOS_CORS_ORIGINS` change is ne
   only when the provider is AllDebrid** — that is the current backend behaviour
   (`_is_file_host` in `backend/routers/downloads.py`). With another provider the NAS
   saves the host's HTML page. The popup warns about this while you type the link.
-- The NAS does **not** receive the browser's cookies or `Referer` yet. Links that only
-  work inside a logged-in browser session will fail on the NAS; use a debrid provider
-  for those hosts.
+- **Torrent payloads are fetched by the extension with your browser session** — that is
+  how private trackers (pornolab & co.) answer extensionless download endpoints like
+  `dl.php?t=N`: only a logged-in browser gets the real `.torrent`, an anonymous fetch
+  gets the login page. The extension probes such links, and when the response is a
+  bencoded torrent it uploads the bytes to `/api/downloads/tasks/torrent`.
+- **Plain file URLs are still fetched by the NAS anonymously** — the NAS does not receive
+  the browser's cookies or `Referer`. Links that only work inside a logged-in browser
+  session and are *not* torrents will fail on the NAS; use a debrid provider for those hosts.
 - The NAS must be reachable from the browser (same LAN or VPN). `http://` is fine even
   when the current page is `https://` — extension requests are not mixed content.
 - The browser download is cancelled locally, so Chrome may briefly show a failed entry in

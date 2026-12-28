@@ -49,12 +49,15 @@ function listen(server) {
 // ── Mock NAS: records every task the extension forwards ─────────────────────
 const tasks = [];
 const nas = http.createServer((req, res) => {
-  let body = "";
-  req.on("data", (chunk) => { body += chunk; });
+  const chunks = [];
+  req.on("data", (chunk) => { chunks.push(chunk); });
   req.on("end", () => {
     const url = req.url || "";
+    // Keep the raw bytes too — multipart .torrent uploads are binary and the
+    // string form would mangle them (#3 assertions check the bencode magic).
+    const raw = Buffer.concat(chunks);
     if (req.method === "POST" && url.startsWith("/api/downloads/tasks")) {
-      tasks.push({ at: Date.now(), url, body });
+      tasks.push({ at: Date.now(), url, body: raw.toString("utf8"), raw });
       res.writeHead(200, { "Content-Type": "application/json" })
         .end(JSON.stringify({ ok: true, task: { id: tasks.length } }));
       return;
@@ -79,6 +82,27 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>site</title>
 <a id="same" href="/file.zip">same-host zip</a>
 <a id="redir" href="/redir">cross-host redirect zip</a>`;
 
+// ── Private-tracker-style torrent endpoint (#3) ─────────────────────────────
+// pornolab dl.php?t=N serves the .torrent only to a logged-in browser
+// session; an anonymous fetch gets the login page. The extension's probe must
+// notice the difference and upload the bytes instead of queueing a plain task.
+function bencodeStr(value) {
+  return `${Buffer.byteLength(value)}:${value}`;
+}
+const TORRENT_BYTES = Buffer.from(
+  "d" +
+  bencodeStr("announce") + bencodeStr("udp://tracker.test.local:2710") +
+  bencodeStr("creation date") + "i1798400000e" +
+  bencodeStr("info") + "d" +
+  bencodeStr("name") + bencodeStr("Test VR Movie 8K LR.mp4") +
+  bencodeStr("length") + "i2147483648e" +
+  bencodeStr("piece length") + "i262144e" +
+  bencodeStr("pieces") + "0:" +
+  "e",
+  "latin1",
+);
+const LOGIN_PAGE = "<!DOCTYPE html><html lang=\"ru\"><head><title>test.site — login</title></head><body>Log in</body></html>";
+
 let sitePort = 0;
 const site = http.createServer((req, res) => {
   const url = (req.url || "").split("?")[0];
@@ -98,8 +122,84 @@ const site = http.createServer((req, res) => {
     }).end(Buffer.alloc(1024, 7));
     return;
   }
+  // #3: extensionless torrent endpoint — session cookie decides torrent vs login.
+  if (url === "/dl.php") {
+    const params = new URL(req.url, "http://localhost").searchParams;
+    const t = params.get("t") || "";
+    const cookie = req.headers.cookie || "";
+    // t=2 simulates an expired session: always the login redirect.
+    const loggedIn = t !== "2" && /session=abc123/.test(cookie);
+    if (!loggedIn) {
+      res.writeHead(302, { Location: `/login.php?redirect=${encodeURIComponent(req.url || "")}` }).end();
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="[test.site].t${t}.torrent"`,
+      "Content-Length": String(TORRENT_BYTES.length),
+    }).end(TORRENT_BYTES);
+    return;
+  }
+  if (url === "/login.php") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(LOGIN_PAGE);
+    return;
+  }
+  if (url === "/plain.html") {
+    res.writeHead(200, { "Content-Type": "text/html" })
+      .end("<!DOCTYPE html><html><body><p>plain page</p></body></html>");
+    return;
+  }
   res.writeHead(404).end("no");
 });
+
+// ── #3: private-tracker torrent endpoints (pornolab dl.php?t=N) ─────────────
+// Drives the real send path (runtime "send" message → sendMany → sendOne)
+// from the page's isolated world, exactly like the content script does.
+async function torrentProbeCases({ worker, browser, sitePort, tasks }) {
+  const sendViaPage = async (url) => {
+    const tabs = await worker.evaluate(() => chrome.tabs.query({}));
+    const tab = tabs.find((t) => (t.url || "").includes("/page.html"));
+    if (!tab || !tab.id) throw new Error("test page tab not found");
+    const raw = await worker.evaluate(async (tabId, target) => {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: (u) => chrome.runtime.sendMessage({ type: "send", urls: [u], options: {} }),
+        args: [target],
+      });
+      return results && results[0] ? results[0].result : null;
+    }, tab.id, url);
+    return raw;
+  };
+
+  // With the browser session cookie the endpoint returns a real .torrent —
+  // the probe must upload it via /tasks/torrent, not queue a plain task.
+  await browser.defaultBrowserContext().setCookie({
+    name: "session", value: "abc123", url: `http://localhost:${sitePort}/`,
+  });
+  const probed = await sendViaPage(`http://localhost:${sitePort}/dl.php?t=1`);
+  await sleep(400);
+  const torrentTasks = tasks.filter((t) => t.url.startsWith("/api/downloads/tasks/torrent"));
+  check("probe: session-cookie torrent endpoint uploads via /tasks/torrent",
+    torrentTasks.length === 1 && torrentTasks[0].raw.includes(Buffer.from("d8:announce")),
+    JSON.stringify({ probed, seen: tasks.map((t) => t.url) }));
+  check("probe: no plain task for the torrent endpoint",
+    !tasks.some((t) => t.url === "/api/downloads/tasks" && t.body.includes("dl.php")),
+    JSON.stringify(tasks.map((t) => t.url)));
+
+  // Expired session (always the login redirect): fail open to a plain task.
+  const fallback = await sendViaPage(`http://localhost:${sitePort}/dl.php?t=2`);
+  await sleep(400);
+  check("probe: login-page response falls back to a plain task",
+    tasks.some((t) => t.url === "/api/downloads/tasks" && t.body.includes("dl.php?t=2")),
+    JSON.stringify({ fallback, seen: tasks.map((t) => t.url) }));
+
+  // A normal HTML page link is unaffected by the probe.
+  const plain = await sendViaPage(`http://localhost:${sitePort}/plain.html`);
+  await sleep(400);
+  check("probe: HTML page link still queues a plain task",
+    tasks.some((t) => t.url === "/api/downloads/tasks" && t.body.includes("plain.html")),
+    JSON.stringify({ plain, seen: tasks.map((t) => t.url) }));
+}
 
 async function main() {
   if (!CHROME || !fs.existsSync(CHROME)) {
@@ -199,6 +299,8 @@ async function main() {
     const reenabled = await clickAndWatch("#same");
     check("re-enabled site: capture works again",
       reenabled.sent === 1 && reenabled.downloaded === 0, JSON.stringify(reenabled));
+
+    await torrentProbeCases({ worker, browser, sitePort, tasks });
   } finally {
     await browser.close();
     nas.close();

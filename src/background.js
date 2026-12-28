@@ -8,6 +8,8 @@ import {
   DEFAULT_SETTINGS,
   classifyLink,
   fileNameFromUrl,
+  isTorrentResponseHeaders,
+  looksLikeTorrentMagic,
   normCategoryList,
   normalizeNasUrl,
   shouldIntercept,
@@ -248,27 +250,105 @@ async function postTask(payload) {
   });
 }
 
-async function postTorrent(url, { name, folder, category }) {
-  const response = await fetch(url, { credentials: "include", cache: "no-store" });
-  if (!response.ok) throw new Error(`Could not fetch the .torrent (HTTP ${response.status})`);
+// Caps shared by the .torrent fetch and the unclassified-link probe (#3).
+const TORRENT_MAX_BYTES = 10 * 1024 * 1024;
+// Enough bencode to spot `announce` / `4:info` without buffering a whole page.
+const PROBE_HEAD_BYTES = 2048;
+// A hung tracker must not block the rest of a batch send forever.
+const PROBE_TIMEOUT_MS = 20_000;
 
-  const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > 10 * 1024 * 1024) throw new Error("The .torrent is larger than 10 MiB");
-  const head = new TextDecoder("latin1").decode(
-    new Uint8Array(buffer, 0, Math.min(64, buffer.byteLength)),
-  );
-  if (!head.startsWith("d") || !head.includes("announce")) {
-    throw new Error("The link did not return a valid .torrent file");
-  }
-
+/** Upload already-fetched .torrent bytes to the NAS torrent endpoint. */
+async function uploadTorrent(buffer, { name, folder, category } = {}) {
   const form = new FormData();
-  const filename = name || fileNameFromUrl(url) || "upload.torrent";
+  const filename = String(name || "").trim() || "upload.torrent";
   form.append("files", new Blob([buffer], { type: "application/x-bittorrent" }), filename);
   const query = new URLSearchParams();
   if (folder) query.set("folder", folder);
   if (category) query.set("category", category);
   const suffix = query.toString() ? `?${query}` : "";
   return api(`/api/downloads/tasks/torrent${suffix}`, { method: "POST", body: form });
+}
+
+async function postTorrent(url, { name, folder, category }) {
+  const response = await fetch(url, { credentials: "include", cache: "no-store" });
+  if (!response.ok) throw new Error(`Could not fetch the .torrent (HTTP ${response.status})`);
+
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > TORRENT_MAX_BYTES) throw new Error("The .torrent is larger than 10 MiB");
+  const head = new TextDecoder("latin1").decode(
+    new Uint8Array(buffer, 0, Math.min(PROBE_HEAD_BYTES, buffer.byteLength)),
+  );
+  if (!looksLikeTorrentMagic(head)) {
+    throw new Error("The link did not return a valid .torrent file");
+  }
+
+  return uploadTorrent(buffer, { name: name || fileNameFromUrl(url), folder, category });
+}
+
+/**
+ * Probe an unclassified http(s) link for a torrent payload (#3).
+ *
+ * Private trackers hand out `.torrent` files from extensionless endpoints
+ * (pornolab `dl.php?t=N`) that only answer with the real torrent to a
+ * logged-in browser session — so fetch with the user's cookies and check the
+ * response headers plus the bencode magic. Returns `{ buffer }` when the
+ * response is a torrent, `null` otherwise. Every failure mode (network error,
+ * timeout, oversized body, unreadable stream) is `null`: the caller falls back
+ * to a plain URL task, which is the pre-probe behaviour (fail-open).
+ */
+async function probeTorrent(url) {
+  let response;
+  try {
+    response = await fetch(url, {
+      credentials: "include",
+      cache: "no-store",
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+  } catch {
+    return null;
+  }
+  const reader = response.body && typeof response.body.getReader === "function"
+    ? response.body.getReader()
+    : null;
+  if (!reader) return null;
+
+  const headerHit = isTorrentResponseHeaders(
+    response.headers.get("content-type") || "",
+    response.headers.get("content-disposition") || "",
+  );
+  const chunks = [];
+  let total = 0;
+  let headText = "";
+  let decided = headerHit;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (!decided) {
+        if (headText.length < PROBE_HEAD_BYTES) {
+          headText += new TextDecoder("latin1").decode(value, { stream: true });
+        }
+        if (looksLikeTorrentMagic(headText)) decided = true;
+        else if (total >= PROBE_HEAD_BYTES) break; // enough bytes to decide — not a torrent
+      }
+      if (total > TORRENT_MAX_BYTES) break; // oversized — treat as "not a torrent"
+    }
+  } catch {
+    return null;
+  }
+  if (!decided || total === 0 || total > TORRENT_MAX_BYTES) {
+    try { reader.cancel(); } catch { /* stream already closed */ }
+    return null;
+  }
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { buffer };
 }
 
 async function sendOne(url, options = {}) {
@@ -286,6 +366,15 @@ async function sendOne(url, options = {}) {
     // Fetch the .torrent here so the NAS never has to guess whether the URL
     // points at a torrent or at the file itself.
     return postTorrent(url, { name: name || fileNameFromUrl(url), folder, category });
+  }
+  if (kind === "page") {
+    // Extensionless download endpoints (private trackers: pornolab dl.php?t=N)
+    // only serve the .torrent to a logged-in browser session — probe with the
+    // user's cookies before falling back to a plain URL task (#3).
+    const probed = await probeTorrent(url);
+    if (probed) {
+      return uploadTorrent(probed.buffer, { name, folder, category });
+    }
   }
 
   return postTask({ url, category: category || undefined, folder: folder || undefined, name: name || undefined });

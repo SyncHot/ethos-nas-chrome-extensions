@@ -199,6 +199,36 @@ export function classifyLink(url, settings = DEFAULT_SETTINGS) {
   return "page";
 }
 
+/**
+ * True when HTTP response headers identify a BitTorrent payload.
+ *
+ * Private trackers hand out `.torrent` files from extensionless endpoints
+ * (pornolab `dl.php?t=N`), so the URL alone cannot decide — the response
+ * headers can: `Content-Type: application/x-bittorrent` or a
+ * `Content-Disposition` filename ending in `.torrent`.
+ */
+export function isTorrentResponseHeaders(contentType, contentDisposition) {
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("x-bittorrent")) return true;
+  const cd = String(contentDisposition || "");
+  // filename="…torrent" / filename*=UTF-8''…torrent — quoted or bare.
+  return /filename\*?=\s*(?:UTF-8''|")?[^";]*\.torrent/i.test(cd);
+}
+
+/**
+ * True when the leading bytes look like a bencoded `.torrent` dictionary.
+ *
+ * Extensionless download endpoints answer with either the torrent itself or
+ * an HTML login/error page; a bencode dict starts with `d` and carries the
+ * `announce` / `4:info` keys, which HTML (`<!DOCTYPE`, `<html`) and binary
+ * files (mp4 `ftyp`, zip `PK`) never do in their first bytes.
+ */
+export function looksLikeTorrentMagic(headText) {
+  const head = String(headText || "");
+  if (!head.startsWith("d")) return false;
+  return head.includes("announce") || head.includes("4:info");
+}
+
 /** Human label used by the popup/link list. */
 export function kindLabel(kind, url) {
   switch (kind) {

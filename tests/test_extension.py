@@ -181,11 +181,20 @@ def main() -> int:
     check("options can remove a disabled site",
           "persist({ disabledSites: rest })" in options_text)
 
+    # #3: unclassified http(s) links must be probed for torrent payloads with
+    # the browser's cookies before falling back to a plain URL task.
+    bg_text = (EXT / "src" / "background.js").read_text(encoding="utf-8")
+    check("sendOne probes page-kind links for torrents (#3)",
+          "probeTorrent(url)" in bg_text and "uploadTorrent(probed.buffer" in bg_text)
+    check("probe fetches with browser cookies (#3)",
+          'credentials: "include"' in bg_text)
+
     # Behavioural coverage of the helper — run it through Node when available
     # (CI installs nodejs); the static checks above still apply without it.
     if shutil.which("node"):
         probe = (
-            "import { DEFAULT_SETTINGS, isSiteDisabled, shouldIntercept } from "
+            "import { DEFAULT_SETTINGS, isSiteDisabled, shouldIntercept,"
+            " isTorrentResponseHeaders, looksLikeTorrentMagic } from "
             + json.dumps(shared.as_uri())
             + ";\n"
             "const s = { ...DEFAULT_SETTINGS, disabledSites: ['example.com', 'www.down.pl'] };\n"
@@ -224,14 +233,44 @@ def main() -> int:
             "  const got = shouldIntercept(url, cap, ctx);\n"
             "  if (got !== want) { bad++; console.error('shouldIntercept', url, JSON.stringify(ctx), 'want', want, 'got', got); }\n"
             "}\n"
+            # Torrent-response detection (#3): private trackers serve .torrent
+            # files from extensionless endpoints (pornolab dl.php?t=N), so the
+            # decision must work off response headers + bencode magic.
+            "const headerCases = [\n"
+            "  ['application/x-bittorrent', '', true],\n"
+            "  ['APPLICATION/X-BITTORRENT; charset=utf-8', '', true],\n"
+            "  ['', 'attachment; filename=\"[pornolab.net].t3335227.torrent\"', true],\n"
+            "  ['', \"attachment; filename*=UTF-8''movie.torrent\", true],\n"
+            "  ['text/html', '', false],\n"
+            "  ['application/octet-stream', 'attachment; filename=movie.mp4', false],\n"
+            "  ['', '', false],\n"
+            "  [undefined, undefined, false],\n"
+            "];\n"
+            "for (const [ct, cd, want] of headerCases) {\n"
+            "  const got = isTorrentResponseHeaders(ct, cd);\n"
+            "  if (got !== want) { bad++; console.error('isTorrentResponseHeaders', ct, cd, 'want', want, 'got', got); }\n"
+            "}\n"
+            "const magicCases = [\n"
+            "  ['d8:announce44:udp://tracker.example:2710/13:creation datei1e', true],\n"
+            "  ['d10:creation datei1234567890e4:infod6:lengthi1e', true],\n"
+            "  ['<!DOCTYPE html>\\n<html lang=\"ru\">', false],\n"
+            "  ['', false],\n"
+            "  ['d', false],\n"
+            "  ['\\u0000\\u0000\\u0000\\u0018ftypmp42', false],\n"
+            "  [undefined, false],\n"
+            "];\n"
+            "for (const [head, want] of magicCases) {\n"
+            "  const got = looksLikeTorrentMagic(head);\n"
+            "  if (got !== want) { bad++; console.error('looksLikeTorrentMagic', JSON.stringify(head), 'want', want, 'got', got); }\n"
+            "}\n"
             "process.exit(bad ? 1 : 0);\n"
         )
         result = subprocess.run(["node", "--input-type=module", "-e", probe],
                                 capture_output=True, text=True, timeout=60)
-        check("isSiteDisabled + shouldIntercept behaviour probes pass",
+        check("isSiteDisabled + shouldIntercept + torrent-detection probes pass",
               result.returncode == 0, (result.stderr or "").strip()[:200])
     else:
-        print("  [SKIP] isSiteDisabled/shouldIntercept behaviour probe — node not available")
+        print("  [SKIP] behaviour probes — node not available")
 
     # ── No secrets committed ───────────────────────────────────────────────
     leaked_files = []
